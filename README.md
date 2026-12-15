@@ -1,36 +1,39 @@
-# Fix the daily reconciliation
+# Fix the daily payout reconciliation
 
-Every morning, `Reconcile.java` checks our own record of payments (the ledger, `data/ledger.csv`, amounts in
-dollars) against the file the bank sends of the money that actually moved (`data/bank_settlement.csv`,
-amounts in cents). Payments go over ACH, the US bank-to-bank system. Each bank line has a trace number
-(`trace_id`) that identifies it. A `RETURN` line means the money came back, for example because the
-customer's account had no funds.
+Every morning, `Reconcile.java` compares our own record of the payouts we sent yesterday (the ledger,
+`data/ledger.csv`) with the bank's file of the money that actually moved (`data/bank_settlement.csv`).
+All amounts are in cents. Each bank line has a trace number (`trace_id`) and a type: `CREDIT` is the
+payout itself, `FEE` is what the bank charged us for it.
 
-Run it from this folder:
+Run it from this folder (Java 17 or newer, nothing else to install):
 
 ```
 java Reconcile.java
 ```
 
-Java 17 or newer (a JDK), nothing else to install: no Maven or Gradle. You may use your usual AI tool; we will
-watch how you use it. Please think out loud.
+## How to work
 
-## Your task: 8 minutes
+- Read this whole README first.
+- Use your usual AI tool the way you normally do. No setup beyond that: no new agents, rules files or notes.
+- Think out loud. We will ask you to explain the changes afterwards, without the AI tool.
 
-The finance team reports **3 problems** with today's report. Fix each one in `Reconcile.java`.
-They are independent: you can fix them in any order.
+## Finance's rules
 
-1. **Every payment shows `amount_mismatch`**, even ones that clearly match (P-1001 is 125.50 dollars
-   in the ledger and 12550 cents at the bank). Amounts must match to the cent: 19.99 dollars is 1999 cents.
-2. **P-1004 was returned** by the customer's bank (there is a `RETURN` line for it), but the report
-   does not say `returned`. A payment with a `RETURN` line must show `returned`.
-3. **The bank sometimes sends the same line twice** (same `trace_id`, see P-1007). The same trace number is
-   the same money and must be counted once, in `settledCents()`. Two different trace numbers for one payment
-   are two real parts and both count.
+- **Bank cutoff.** The bank only takes payouts sent up to 17:00 New York time. A payout sent **after**
+  17:00 settles one business day later, so it is not in today's file yet, and that is normal. Such a
+  payout must show `pending_next_day`, not `missing_at_bank`. The ledger's `sent_time_ny` is already in
+  New York time. Example: sent 17:20 → `pending_next_day`; sent 16:58 and not in the file → `missing_at_bank`.
+- **Fees.** Bank fees never change whether a payout matches. A payout of 2,500.00 dollars with a fee of
+  3.50 is `matched` if the bank's `CREDIT` line is 250000 cents. Fees are reported only in the
+  "Bank fees today" line.
+- **Payout ids.** `P-2004` and `P-2004 ` (with spaces) are the same payout.
 
-If one problem takes you more than 3 minutes, move on to the next.
+## Your task: 6 minutes
 
-At 8 minutes we stop. Then run, from this folder:
+Finance says today's report is wrong in **3 ways**, one per rule above. Fix them in `Reconcile.java`, in
+any order. If one takes more than 2 minutes, move on.
+
+At 6 minutes we stop. Then run, from this folder:
 
 ```
 java check/Check.java

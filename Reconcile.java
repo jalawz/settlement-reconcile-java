@@ -8,44 +8,50 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Daily reconciliation: does every payment in our ledger match what the bank settled?
+ * Daily reconciliation: does every payout in our ledger match what the bank settled today?
  *
- * data/ledger.csv           ours:      payment_id, amount (dollars, like 125.50), status
- * data/bank_settlement.csv  the bank:  trace_id, payment_id, amount_cents (like 12550), type (CREDIT or RETURN)
+ * data/ledger.csv           ours:      payout_id, amount_cents, sent_time_ny (time we sent it, New York time, HH:mm)
+ * data/bank_settlement.csv  the bank:  trace_id, payout_id, amount_cents, type (CREDIT or FEE)
  *
  * Run: java Reconcile.java
  */
 public class Reconcile {
 
-    /** Cents the bank settled for each payment: {payment_id: cents}. Adds up the CREDIT lines. */
+    /** Cents the bank settled for each payout: {payout_id: cents}. */
     static Map<String, Long> settledCents(List<Map<String, String>> bank) {
         Map<String, Long> settled = new HashMap<>();
         for (Map<String, String> row : bank) {
-            if (row.get("type").equals("CREDIT")) {
-                String pid = row.get("payment_id");
-                settled.merge(pid, Long.parseLong(row.get("amount_cents")), Long::sum);
-            }
+            settled.merge(row.get("payout_id"), Long.parseLong(row.get("amount_cents")), Long::sum);
         }
         return settled;
     }
 
-    /** Return {payment_id: result}. Results: matched, amount_mismatch, returned, missing_at_bank, not_in_ledger. */
+    /** Total bank fees of the day, in cents (negative). */
+    static long totalFeesCents(List<Map<String, String>> bank) {
+        long total = 0;
+        for (Map<String, String> row : bank) {
+            if (row.get("type").equals("FEE")) total += Long.parseLong(row.get("amount_cents"));
+        }
+        return total;
+    }
+
+    /** Return {payout_id: result}. Results: matched, amount_mismatch, missing_at_bank, pending_next_day, not_in_ledger. */
     static Map<String, String> reconcile(List<Map<String, String>> ledger, List<Map<String, String>> bank) {
         Map<String, Long> settled = settledCents(bank);
         Map<String, String> results = new TreeMap<>();
         for (Map<String, String> row : ledger) {
-            String pid = row.get("payment_id");
-            if (!settled.containsKey(pid)) {
-                results.put(pid, "missing_at_bank");
-            } else if (Double.parseDouble(row.get("amount")) == settled.get(pid)) {
-                results.put(pid, "matched");
+            String id = row.get("payout_id");
+            long cents = Long.parseLong(row.get("amount_cents"));
+            if (!settled.containsKey(id)) {
+                results.put(id, "missing_at_bank");
+            } else if (settled.get(id) == cents) {
+                results.put(id, "matched");
             } else {
-                results.put(pid, "amount_mismatch");
+                results.put(id, "amount_mismatch");
             }
         }
-
-        for (String pid : settled.keySet()) {
-            results.putIfAbsent(pid, "not_in_ledger");
+        for (String id : settled.keySet()) {
+            results.putIfAbsent(id, "not_in_ledger");
         }
         return results;
     }
@@ -65,7 +71,8 @@ public class Reconcile {
     }
 
     public static void main(String[] args) throws IOException {
-        reconcile(load("ledger.csv"), load("bank_settlement.csv"))
-                .forEach((pid, result) -> System.out.println(pid + "  " + result));
+        List<Map<String, String>> ledger = load("ledger.csv"), bank = load("bank_settlement.csv");
+        reconcile(ledger, bank).forEach((id, result) -> System.out.println("[" + id + "]  " + result));
+        System.out.println("Bank fees today (cents): " + totalFeesCents(bank));
     }
 }

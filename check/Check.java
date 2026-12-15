@@ -17,14 +17,14 @@ import javax.tools.ToolProvider;
  * Each check is independent: one can pass while the others fail.
  */
 public class Check {
-    static Method settledCents, reconcile;
+    static Method totalFees, reconcile, load;
 
-    static Map<String, String> L(String pid, String amount) {
-        return new HashMap<>(Map.of("payment_id", pid, "amount", amount, "status", "sent"));
+    static Map<String, String> L(String id, long cents, String time) {
+        return new HashMap<>(Map.of("payout_id", id, "amount_cents", String.valueOf(cents), "sent_time_ny", time));
     }
 
-    static Map<String, String> B(String trace, String pid, long cents, String type) {
-        return new HashMap<>(Map.of("trace_id", trace, "payment_id", pid, "amount_cents", String.valueOf(cents), "type", type));
+    static Map<String, String> B(String trace, String id, long cents, String type) {
+        return new HashMap<>(Map.of("trace_id", trace, "payout_id", id, "amount_cents", String.valueOf(cents), "type", type));
     }
 
     @SuppressWarnings("unchecked")
@@ -35,30 +35,33 @@ public class Check {
         return out;
     }
 
+    static boolean checkCutoff() throws Exception {
+        Map<String, String> r = reconcile(
+                List.of(L("A", 100, "16:59"), L("B", 100, "17:00"), L("C", 100, "17:01"), L("D", 100, "23:10"), L("E", 100, "09:00")),
+                List.of(B("t1", "E", 100, "CREDIT")));
+        return "missing_at_bank".equals(r.get("A")) && "missing_at_bank".equals(r.get("B"))
+                && "pending_next_day".equals(r.get("C")) && "pending_next_day".equals(r.get("D")) && "matched".equals(r.get("E"));
+    }
+
+    static boolean checkFees() throws Exception {
+        List<Map<String, String>> bank = List.of(B("t1", "F", 250000, "CREDIT"), B("t2", "F", -350, "FEE"),
+                B("t3", "G", 5000, "CREDIT"), B("t4", "H", 4000, "CREDIT"), B("t5", "H", -100, "FEE"));
+        Map<String, String> r = reconcile(List.of(L("F", 250000, "10:00"), L("G", 5000, "10:00"), L("H", 3900, "10:00")), bank);
+        long fees = ((Number) totalFees.invoke(null, bank)).longValue();
+        return "matched".equals(r.get("F")) && "matched".equals(r.get("G")) && "amount_mismatch".equals(r.get("H")) && fees == -450;
+    }
+
     @SuppressWarnings("unchecked")
-    static Map<String, Long> settled(List<Map<String, String>> bank) throws Exception {
-        Map<String, Object> raw = (Map<String, Object>) settledCents.invoke(null, bank);
-        Map<String, Long> out = new HashMap<>();
-        raw.forEach((k, v) -> out.put(k, ((Number) v).longValue()));
-        return out;
-    }
-
-    static boolean checkAmounts() throws Exception {
-        Map<String, String> r = reconcile(List.of(L("A", "19.99"), L("B", "310.10"), L("C", "10.00")),
-                List.of(B("t1", "A", 1999, "CREDIT"), B("t2", "B", 31010, "CREDIT"), B("t3", "C", 999, "CREDIT")));
-        return "matched".equals(r.get("A")) && "matched".equals(r.get("B")) && "amount_mismatch".equals(r.get("C"));
-    }
-
-    static boolean checkReturns() throws Exception {
-        Map<String, String> r = reconcile(List.of(L("R", "50.00"), L("S", "50.00")),
-                List.of(B("t1", "R", 5000, "CREDIT"), B("t2", "R", 5000, "RETURN"), B("t3", "S", 5000, "CREDIT")));
-        return "returned".equals(r.get("R")) && !"returned".equals(r.get("S"));
-    }
-
-    static boolean checkDuplicates() throws Exception {
-        Map<String, Long> twice = settled(List.of(B("t9", "D", 2000, "CREDIT"), B("t9", "D", 2000, "CREDIT")));
-        Map<String, Long> split = settled(List.of(B("t10", "E", 1000, "CREDIT"), B("t11", "E", 2000, "CREDIT")));
-        return twice.equals(Map.of("D", 2000L)) && split.equals(Map.of("E", 3000L));
+    static boolean checkIds() throws Exception {
+        // Passes if reconcile() handles the spaces, or if the candidate's own load() trims them on today's files.
+        Map<String, String> fromFiles = reconcile((List<Map<String, String>>) load.invoke(null, "ledger.csv"),
+                (List<Map<String, String>>) load.invoke(null, "bank_settlement.csv"));
+        boolean filesOk = "matched".equals(fromFiles.get("P-2004")) && "not_in_ledger".equals(fromFiles.get("P-2011"))
+                && fromFiles.keySet().stream().noneMatch(k -> !k.equals(k.trim()));
+        if (filesOk) return true;
+        Map<String, String> r = reconcile(List.of(L("K-1", 700, "10:00"), L("K-2", 800, "10:00")),
+                List.of(B("t1", "K-1  ", 700, "CREDIT"), B("t2", "K-2", 800, "CREDIT"), B("t3", " K-3 ", 900, "CREDIT")));
+        return r.equals(Map.of("K-1", "matched", "K-2", "matched", "K-3", "not_in_ledger"));
     }
 
     static List<Map<String, String>> rows(String name) throws Exception {
@@ -95,9 +98,11 @@ public class Check {
                 return false;
             }
             Class<?> c = new URLClassLoader(new URL[]{out.toUri().toURL()}).loadClass("Reconcile");
-            settledCents = c.getDeclaredMethod("settledCents", List.class);
+            totalFees = c.getDeclaredMethod("totalFeesCents", List.class);
             reconcile = c.getDeclaredMethod("reconcile", List.class, List.class);
-            settledCents.setAccessible(true);
+            totalFees.setAccessible(true);
+            load = c.getDeclaredMethod("load", String.class);
+            load.setAccessible(true);
             reconcile.setAccessible(true);
             return true;
         } catch (Exception e) {
@@ -114,9 +119,9 @@ public class Check {
             return;
         }
         boolean loaded = load();
-        String[] labels = {"Fix 1 Amounts compared in the same unit, to the cent",
-                "Fix 2 ACH returns reported as returned", "Fix 3 A line the bank sent twice counted once"};
-        Fix[] fixes = {Check::checkAmounts, Check::checkReturns, Check::checkDuplicates};
+        String[] labels = {"Fix 1 Payouts sent after the 17:00 cutoff are pending_next_day",
+                "Fix 2 Bank fees do not change a payout's match", "Fix 3 Payout ids with spaces are the same payout"};
+        Fix[] fixes = {Check::checkCutoff, Check::checkFees, Check::checkIds};
         int passed = 0;
         for (int i = 0; i < fixes.length; i++) {
             String mark;
@@ -132,9 +137,10 @@ public class Check {
         }
         System.out.println("Fixes working: " + passed + "/3");
 
-        Map<String, String> expected = Map.of("P-1001", "matched", "P-1002", "matched", "P-1003", "matched",
-                "P-1004", "returned", "P-1005", "matched", "P-1006", "matched", "P-1007", "matched",
-                "P-1008", "matched", "P-1009", "missing_at_bank", "P-1010", "not_in_ledger");
+        Map<String, String> expected = Map.ofEntries(Map.entry("P-2001", "matched"), Map.entry("P-2002", "matched"),
+                Map.entry("P-2003", "matched"), Map.entry("P-2004", "matched"), Map.entry("P-2005", "matched"),
+                Map.entry("P-2006", "matched"), Map.entry("P-2007", "matched"), Map.entry("P-2008", "missing_at_bank"),
+                Map.entry("P-2009", "pending_next_day"), Map.entry("P-2010", "pending_next_day"), Map.entry("P-2011", "not_in_ledger"));
         String today;
         try {
             today = loaded && reconcile(rows("ledger.csv"), rows("bank_settlement.csv")).equals(expected) ? "yes" : "no";
