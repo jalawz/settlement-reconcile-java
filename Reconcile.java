@@ -1,6 +1,7 @@
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -17,11 +18,14 @@ import java.util.TreeMap;
  */
 public class Reconcile {
 
+    private static final LocalTime BANK_CUTOFF = LocalTime.of(17, 0);
+
     /** Cents the bank settled for each payout: {payout_id: cents}. */
     static Map<String, Long> settledCents(List<Map<String, String>> bank) {
         Map<String, Long> settled = new HashMap<>();
         for (Map<String, String> row : bank) {
-            settled.merge(row.get("payout_id"), Long.parseLong(row.get("amount_cents")), Long::sum);
+            if (!"CREDIT".equals(row.get("type"))) continue;
+            settled.merge(row.get("payout_id").trim(), Long.parseLong(row.get("amount_cents")), Long::sum);
         }
         return settled;
     }
@@ -40,10 +44,11 @@ public class Reconcile {
         Map<String, Long> settled = settledCents(bank);
         Map<String, String> results = new TreeMap<>();
         for (Map<String, String> row : ledger) {
-            String id = row.get("payout_id");
+            String id = row.get("payout_id").trim();
             long cents = Long.parseLong(row.get("amount_cents"));
             if (!settled.containsKey(id)) {
-                results.put(id, "missing_at_bank");
+                boolean afterCutoff = LocalTime.parse(row.get("sent_time_ny")).isAfter(BANK_CUTOFF);
+                results.put(id, afterCutoff ? "pending_next_day" : "missing_at_bank");
             } else if (settled.get(id) == cents) {
                 results.put(id, "matched");
             } else {
